@@ -239,7 +239,7 @@ def main() -> None:
             logger.info("Using HMM with emission probability " + str(args.alpha) + " and transition probability " + str(args.beta) + " to find phase blocks")
             alpha = args.alpha
             transitionprob = args.beta
-            phaseblockints = phasing.find_hapmer_phase_blocks_with_hmm(markerbed, outputfiles["hmmphaseblockbed"], queryobj, alpha, transitionprob, 0)
+            phaseblockints = phasing.find_hapmer_phase_blocks_with_hmm(markerbed, outputfiles["hmmphaseblockbed"], queryobj, alpha, transitionprob, 0, fixlastscaffold=args.scope_to_include)
             sortedphaseblockints = phaseblockints.sort()
         sortedphaseblockints.saveas(outputfiles["phaseblockbed"])
         sortedmatphaseblockints = sortedphaseblockints.filter(lambda x: x.name=="mat")

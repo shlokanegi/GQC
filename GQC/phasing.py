@@ -332,7 +332,7 @@ def find_phase_blocks_from_marker_bed(bedfile:str, scaffnames:list, shortnum=100
 # given a set of observed haplotype-specific kmers from the benchmark along the test assemblies' scaffolds #
 # scaffold fasta object should be passed if you want phase block coordinates to extend to the ends of the 
 # scaffolds--otherwise they will only extend to the outermost marker positions!
-def find_hapmer_phase_blocks_with_hmm(bedfile:str, hmmphaseblockbedfile:str, scafffastaobj:str, alpha:float, beta:float, distmultiplier=0 ):
+def find_hapmer_phase_blocks_with_hmm(bedfile:str, hmmphaseblockbedfile:str, scafffastaobj:str, alpha:float, beta:float, distmultiplier=0, fixlastscaffold=False ):
 
     emissionprobs = [[1.0-alpha, alpha], [alpha, 1.0-alpha]]
 
@@ -443,6 +443,10 @@ def find_hapmer_phase_blocks_with_hmm(bedfile:str, hmmphaseblockbedfile:str, sca
             markerline = bfh.readline()
 
     scafflength = scafffastaobj.get_reference_length(scaffname)
+    # Stock behaviour traces the last scaffold back from the previous scaffold's final
+    # probabilities (and crashes when there is only one scaffold with markers).
+    if fixlastscaffold and len(haplogprobs) > 0:
+        lastlogprobs = haplogprobs.pop()
     write_scaffold_phase_blocks(scaffname, scafflength, timepoint, lastlogprobs, previousstate, intermarkercoords, mathap1color, pathap2color, shortmathap, shortpathap, mfh, pfh)
 
     mfh.close()
