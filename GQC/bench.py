@@ -21,6 +21,7 @@ from GQC import phasing
 from GQC import stats
 from GQC import mummermethods
 from GQC import plots
+from GQC import scope
 
 # create namedtuple for bed intervals:
 varianttuple = namedtuple('varianttuple', ['chrom', 'start', 'end', 'name', 'vartype', 'excluded', 'qvscore']) 
@@ -66,7 +67,7 @@ def init_argparse() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "-v", "--version", action="version",
-        version = f"{parser.prog} version 1.1.2"
+        version = f"{parser.prog} version 1.1.2+scoped"
     )
     parser.add_argument('-b', '--bam', required=False, default=None, help='bam file of alignments of the test (haploid) assembly to the diploid benchmark')
     parser.add_argument('--paf', required=False, default=None, help='paf-formatted file of alignments of the test (haploid) assembly to the diploid benchmark')
@@ -98,6 +99,8 @@ def init_argparse() -> argparse.ArgumentParser:
     parser.add_argument('--alpha', type=float, required=False, default=0.05, help='emission probability for displaying opposite haplotype markers in HMM phase block algorithm')
     parser.add_argument('--beta', type=float, required=False, default=0.01, help='transition probability for changing haplotype state between adjacent markers (regardless of distance between them, unless --distancemultiplier value is set) in HMM phase block algorithm')
     parser.add_argument('--dropwfmashextensions', action='store_true', required=False, help='for wfmash alignments, drop _# extensions from query names in BAM files')
+    parser.add_argument('--scope-to-include', dest='scope_to_include', action='store_true', required=False, help='restrict every metric to the benchmark chromosomes in --includefile: drop alignments to other chromosomes, use included bases as the NG/NGA/NGC denominator, scope switch rates, and report ploidy-aware coverage (collapsed sequence and false duplications)')
+    parser.add_argument('--dupminlength', type=int, required=False, default=1000, help='with --scope-to-include, minimum length of a benchmark region covered two or more times to be reported as a false duplication, and of a collapse-credited region')
     #parser.add_argument('--distancemultiplier', type=int, required=False, default=0, help='set the transition probability between two different states to the value of beta times the number of bases between the two markers divided by this value')
 
     return parser
@@ -200,11 +203,18 @@ def main() -> None:
     bedregiondict = {}
     # merged excluded regions are saved as BedTool object "allexcludedregions" in bedregiondict here
     seqparse.write_genome_bedfiles(queryobj, refobj, args, benchparams, outputfiles, bedregiondict)
-   
+
+    scopeinfo = None
+    scopedhapbases = None
+    if args.scope_to_include:
+        scopeinfo = scope.setup_scope(bedregiondict, benchparams, outputfiles, args)
+        scopedhapbases = (scopeinfo["hap1continuitybases"], scopeinfo["hap2continuitybases"])
 
     # find general stats about contig/scaffold lengths, N/L50's, etc.:
     logger.info("Step 2 (of 12): Writing general statistics about " + args.assembly + " assembly")
-    benchmark_stats = stats.write_general_assembly_stats(refobj, queryobj, bedregiondict["testnonnregions"], bedregiondict["testnregions"], outputfiles, benchparams, args)
+    benchmark_stats = stats.write_general_assembly_stats(refobj, queryobj, bedregiondict["testnonnregions"], bedregiondict["testnregions"], outputfiles, benchparams, args, scopedhapbases=scopedhapbases)
+    if scopeinfo is not None:
+        scope.write_scope_header(scopeinfo, outputfiles)
 
     logger.info("Step 3 (of 12): Phasing assembly regions using benchmark's haplotype-specific kmers")
     if (not os.path.exists(outputfiles["phaseblockbed"])) or (os.path.getsize(outputfiles["phaseblockbed"]) == 0):
@@ -285,6 +295,12 @@ def main() -> None:
     else: 
         logger.info("Skipping step 4 (of 12): Trimmed phased alignments already exist in " + trimmedphasedbam)
 
+    rawbenchbams = None
+    if scopeinfo is not None:
+        # raw per-haplotype alignments (already on disk, so this does not re-align) are needed for the collapse check
+        rawbenchbams = align.align_assembly_to_benchmark_haplotypes(args.queryfasta, outputfiles, benchparams, args)
+        trimmedphasedbam = scope.write_scoped_bam(trimmedphasedbam, scopeinfo, outputfiles)
+
     logger.info("Step 5 (of 12): Filtering alignment to include primary best increasing subset")
     if not args.nosplit:
         logger.info("Splitting alignments at indels greater than or equal to " + str(args.splitdistance) + " bases")
@@ -348,11 +364,18 @@ def main() -> None:
        if alignobj is not None:
            ## classify variant errors as phasing or novel errors:
            logger.info("Step 9 (of 12): Writing phase switch statistics to generalstats.txt file")
-           stats.write_het_stats(outputfiles, benchmark_stats, benchparams, args)
-           stats.write_hmm_phaseswitch_stats(outputfiles, benchmark_stats, args)
+           if scopeinfo is not None:
+               scope.write_scoped_het_stats(outputfiles, benchmark_stats, benchparams, scopeinfo, args)
+               scope.write_scoped_hmm_phaseswitch_stats(outputfiles, benchmark_stats, args)
+           else:
+               stats.write_het_stats(outputfiles, benchmark_stats, benchparams, args)
+               stats.write_hmm_phaseswitch_stats(outputfiles, benchmark_stats, args)
            logger.info("Step 10 (of 12): Determining whether errors are switched haplotype or novel")
            errors.classify_errors(refobj, queryobj, variants, hetsites, outputfiles, benchparams, benchmark_stats, args)
            stats.write_qv_stats(benchmark_stats, alignedscorecounts, snverrorscorecounts, indelerrorscorecounts, outputfiles, args)
+           if scopeinfo is not None:
+               logger.info("Step 10b: Writing ploidy-aware coverage (collapsed sequence, false duplications)")
+               scope.write_ploidy_stats(trimmedphasedbam, rawbenchbams, outputfiles, benchmark_stats, scopeinfo, args)
 #
            ## evaluate mononucleotide runs:
            logger.info("Step 11 (of 12): Assessing accuracy of mononucleotide runs")

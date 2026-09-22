@@ -17,7 +17,7 @@ def calculate_haplotype_bases(basecounts:dict, phap1, phap2)->tuple:
 
     return hap1totalbases, hap2totalbases
 
-def write_general_assembly_stats(refobj, queryobj, contigregions, gapregions, outputfiles, benchparams, args)->dict:
+def write_general_assembly_stats(refobj, queryobj, contigregions, gapregions, outputfiles, benchparams, args, scopedhapbases=None)->dict:
 
     bmstats = {}
 
@@ -42,6 +42,10 @@ def write_general_assembly_stats(refobj, queryobj, contigregions, gapregions, ou
         if hap2match:
             hap2totalbases = hap2totalbases + refobj.get_reference_length(refcontig)
             logger.debug(refcontig + " matches pat pattern")
+
+    # --scope-to-include: NG/NGA/NGC denominators are the included benchmark bases only
+    if scopedhapbases is not None:
+        hap1totalbases, hap2totalbases = scopedhapbases
 
     bmstats['hap1totalbases'] = hap1totalbases # this is the total number of bases in the MATERNAL benchmark chroms
     bmstats['hap2totalbases'] = hap2totalbases # this is the total number of bases in the PATERNAL benchmark chroms
@@ -279,6 +283,8 @@ def write_merged_aligned_stats(refobj, queryobj, mergedtruthcoveredbed, included
             gsfh.write("NGC90: " + str(round(bmstats['ngc90']/1000000, 3)) + "Mb\n")
             gsfh.write("LGC90: " + str(bmstats['lgc90']) + "\n")
             gsfh.write("auNGC: " + str(round(bmstats['aungc']/1000000, 3)) + "Mb\n")
+            if "nc50" in bmstats.keys():
+                gsfh.write("NC50 (normalised by total cluster span " + str(bmstats['totalclusterspan']) + ", the stock GQC NGC50 definition): " + str(round(bmstats['nc50']/1000000, 3)) + "Mb\n")
 
     return bmstats
 
@@ -321,12 +327,19 @@ def write_aligned_cluster_stats(outputfiles:dict, bmstats:dict, args)->int:
             logger.debug(str(spanlength) + "\t" + str(totallength) + "\t" + refentry)
             cfh.write(str(perctotallength) + "\t" + str(spanlength) + "\t" + str(totallength) + "\t" + refentry + "\n")
 
+    # Stock GQC normalises cluster N50 by the summed cluster span, which makes it
+    # an NC50; with --scope-to-include it is normalised by the benchmark size, and
+    # the self-normalised value is kept as nc50.
+    scoped = getattr(args, "scope_to_include", False)
+    ngdenominator = diploidtotalbases if scoped else totallength
+
     if totallength > 0:
         ngc50 = 0
         lgc50 = 0
         ngc90 = 0
         lgc90 = 0
         aungc = 0
+        nc50 = 0
         numberclusters = 0
         totalclusterbases = 0
 
@@ -335,13 +348,18 @@ def write_aligned_cluster_stats(outputfiles:dict, bmstats:dict, args)->int:
             numberclusters = numberclusters + 1
             totalclusterbases = totalclusterbases + spanlength
 
-            if totalclusterbases >= 0.5*totallength and ngc50 == 0:
+            if totalclusterbases >= 0.5*ngdenominator and ngc50 == 0:
                 ngc50 = spanlength
                 lgc50 = numberclusters
-            if totalclusterbases >= 0.9*totallength and ngc90 == 0:
+            if totalclusterbases >= 0.9*ngdenominator and ngc90 == 0:
                 ngc90 = spanlength
                 lgc90 = numberclusters
-            aungc = aungc + spanlength*spanlength/totallength
+            if totalclusterbases >= 0.5*totallength and nc50 == 0:
+                nc50 = spanlength
+            aungc = aungc + spanlength*spanlength/ngdenominator
+        if scoped:
+            bmstats['nc50'] = nc50
+            bmstats['totalclusterspan'] = totallength
         bmstats['ngc50'] = ngc50
         bmstats['lgc50'] = lgc50
         bmstats['ngc90'] = ngc90
