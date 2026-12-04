@@ -297,17 +297,28 @@ def scoped_query_footprint(outputfiles, args):
     return merge_dict(d, args.maxclusterdistance)
 
 
-def write_scoped_hmm_phaseswitch_stats(outputfiles, bmstats, args):
-    """HMM phase-block switch rate restricted to in-scope query sequence.
+def excluded_query_intervals(alignbam, scope):
+    """Query intervals of the scoped phased alignments whose benchmark target is outside the scoreable
+    region (an excluded region such as a satellite array with its flanks, or an N run), placed on the
+    query by linear interpolation within each alignment, as the collapse check places its loci."""
+    out = {}
+    with pysam.AlignmentFile(alignbam, "rb") as ab:
+        for align in ab.fetch():
+            if align.is_secondary or align.is_unmapped:
+                continue
+            rec = align_record(align)
+            for ts, te in subtract_lists([(rec["tlo"], rec["thi"])], scope["scoreable"].get(rec["target"], [])):
+                qint = target_to_query(rec, ts, te)
+                if qint is not None and qint[1] > qint[0]:
+                    out.setdefault(rec["query"], []).append(qint)
+    return merge_dict(out)
 
-    Phase blocks are clipped to the query footprint of scoped alignments, and a
-    switch is counted at every boundary between abutting clipped blocks of
-    different haplotype. Stock write_hmm_phaseswitch_stats never updates the
-    previous haplotype after a switch, so M,P,M,P counts 2 instead of 3.
-    """
-    footprint = scoped_query_footprint(outputfiles, args)
+
+def count_hmm_switches(phaseblockbed, footprint):
+    """Switches and phased bases of the HMM phase blocks clipped to a query footprint: a switch is a
+    boundary between abutting clipped blocks of different haplotype."""
     pieces = []
-    with open(outputfiles["phaseblockbed"]) as pfh:
+    with open(phaseblockbed) as pfh:
         for line in pfh:
             f = line.rstrip("\n").split("\t")
             scaff, start, end, hap = f[0], int(f[1]), int(f[2]), f[3]
@@ -322,13 +333,42 @@ def write_scoped_hmm_phaseswitch_stats(outputfiles, bmstats, args):
         if prev is not None and prev[0] == piece[0] and prev[2] == piece[1] and prev[3] != piece[3]:
             num_switches += 1
         prev = piece
+    return num_switches, num_bases
+
+
+def write_scoped_hmm_phaseswitch_stats(outputfiles, bmstats, args, scope=None, alignbam=None):
+    """HMM phase-block switch rate restricted to in-scope query sequence.
+
+    Phase blocks are clipped to the query footprint of scoped alignments, and a
+    switch is counted at every boundary between abutting clipped blocks of
+    different haplotype. Stock write_hmm_phaseswitch_stats never updates the
+    previous haplotype after a switch, so M,P,M,P counts 2 instead of 3.
+
+    That footprint includes sequence aligned to excluded benchmark regions, which coverage, QV, the
+    het-site switch rate and the ploidy statistics all leave out. Given the scope and the alignments
+    the footprint came from, the count is repeated with that sequence removed from the footprint and
+    written on lines of its own ("outside excluded regions"): a switch whose boundary lies in it is not
+    counted, since its two blocks no longer abut.
+    """
+    footprint = scoped_query_footprint(outputfiles, args)
+    num_switches, num_bases = count_hmm_switches(outputfiles["phaseblockbed"], footprint)
     rate = num_switches / num_bases * 1000000 if num_bases > 0 else "NA"
     bmstats["numhmmphaseswitches"] = num_switches
     bmstats["numscaffoldbases"] = num_bases
     bmstats["hmmphaseswitchespermb"] = rate
+    lines = ["Number of within-scaffold switches in HMM-predicted haplotype: " + str(num_switches) + "\n",
+             "HMM phase switch rate per megabase within scaffold sequences: " + str(rate) + " per Mb (denominator: " + str(num_bases) + " phased query bases within the scoped alignment footprint)\n"]
+    if scope is not None and alignbam is not None:
+        scored = subtract_dict(footprint, excluded_query_intervals(alignbam, scope))
+        num_scored, bases_scored = count_hmm_switches(outputfiles["phaseblockbed"], scored)
+        rate_scored = num_scored / bases_scored * 1000000 if bases_scored > 0 else "NA"
+        bmstats["numhmmphaseswitchesscoreable"] = num_scored
+        bmstats["numscaffoldbasesscoreable"] = bases_scored
+        bmstats["hmmphaseswitchespermbscoreable"] = rate_scored
+        lines += ["Number of within-scaffold switches in HMM-predicted haplotype outside excluded regions: " + str(num_scored) + "\n",
+                  "HMM phase switch rate per megabase outside excluded regions: " + str(rate_scored) + " per Mb (denominator: " + str(bases_scored) + " phased query bases within the scoped alignment footprint, less sequence aligned to excluded benchmark regions)\n"]
     with open(outputfiles["generalstatsfile"], "a") as gsfh:
-        gsfh.write("Number of within-scaffold switches in HMM-predicted haplotype: " + str(num_switches) + "\n")
-        gsfh.write("HMM phase switch rate per megabase within scaffold sequences: " + str(rate) + " per Mb (denominator: " + str(num_bases) + " phased query bases within the scoped alignment footprint)\n")
+        gsfh.writelines(lines)
     return 0
 
 

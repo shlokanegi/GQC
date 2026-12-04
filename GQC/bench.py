@@ -366,7 +366,9 @@ def main() -> None:
            logger.info("Step 9 (of 12): Writing phase switch statistics to generalstats.txt file")
            if scopeinfo is not None:
                scope.write_scoped_het_stats(outputfiles, benchmark_stats, benchparams, scopeinfo, args)
-               scope.write_scoped_hmm_phaseswitch_stats(outputfiles, benchmark_stats, args)
+               # the footprint came from alignobj's alignments, so the excluded part is placed through them too
+               scope.write_scoped_hmm_phaseswitch_stats(outputfiles, benchmark_stats, args, scopeinfo,
+                                                        os.fsdecode(alignobj.filename))
            else:
                stats.write_het_stats(outputfiles, benchmark_stats, benchparams, args)
                stats.write_hmm_phaseswitch_stats(outputfiles, benchmark_stats, args)
