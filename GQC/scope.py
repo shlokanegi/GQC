@@ -7,6 +7,7 @@ evaluation directory for the rationale behind each metric.
 import os
 import re
 import bisect
+import itertools
 import logging
 import pysam
 import pybedtools
@@ -189,7 +190,12 @@ def setup_scope(bedregiondict, benchparams, outputfiles, args):
         "phap1": phap1,
         "phap2": phap2,
         "scopedgenomebed": scopedgenomebed,
+        "roh": None,
     }
+    if getattr(args, "roh_bed", None):
+        roh = read_bed(args.roh_bed)
+        scope["roh"] = {c: v for c, v in roh.items() if c in scope["chroms"]}
+        logger.info("Runs of homozygosity from " + args.roh_bed + ": " + str(total(scope["roh"])) + " bases on scoped chromosomes")
     logger.info("Scope: chromosomes " + ",".join(sorted(scope["chroms"])) + "; continuity bases MAT " + str(hap1) + " PAT " + str(hap2) + "; scoreable bases MAT " + str(shap1) + " PAT " + str(shap2))
     return scope
 
@@ -247,12 +253,17 @@ def write_scoped_het_stats(outputfiles, bmstats, benchparams, scope, args):
     """
     phap1, phap2 = scope["phap1"], scope["phap2"]
     scoreable = scope["scoreable"]
+    roh = scope.get("roh")
+    qroh = read_bed(roh_query_bed(outputfiles, args)) if roh is not None else {}
     num_switches = num_mat = num_pat = num_other = num_outside = 0
     last_contig = last_hap = None
+    # the same count without het sites in runs of homozygosity, and without a switch across one
+    num_roh_sites = num_switches_roh = 0
+    rlast_contig = rlast_hap = rlast_q = None
     with open(outputfiles["coveredhetsitealleles"]) as hfh:
         for line in hfh:
             f = line.rstrip("\n").split("\t")
-            contig, chrom, chromstart, phasetype = f[0], f[5], int(f[6]), f[11]
+            contig, qstart, chrom, chromstart, phasetype = f[0], int(f[1]), f[5], int(f[6]), f[11]
             if chrom not in scoreable or not contains(scoreable[chrom], chromstart):
                 num_outside += 1
                 continue
@@ -269,6 +280,14 @@ def write_scoped_het_stats(outputfiles, bmstats, benchparams, scope, args):
             if contig == last_contig and hap != last_hap:
                 num_switches += 1
             last_contig, last_hap = contig, hap
+            if roh is not None:
+                if contains(roh.get(chrom, []), chromstart):
+                    num_roh_sites += 1
+                    continue
+                if (contig == rlast_contig and hap != rlast_hap
+                        and overlap_length(qroh.get(contig, []), min(rlast_q, qstart), max(rlast_q, qstart) + 1) == 0):
+                    num_switches_roh += 1
+                rlast_contig, rlast_hap, rlast_q = contig, hap, qstart
 
     coveredbases = bmstats.get("includedbenchtotalcovered", 0)
     rate = num_switches / coveredbases * 1000000 if coveredbases > 0 else "NA"
@@ -284,6 +303,13 @@ def write_scoped_het_stats(outputfiles, bmstats, benchparams, scope, args):
         gsfh.write("Het sites outside scoreable region (skipped): " + str(num_outside) + "\n")
         gsfh.write("Number of hap switches at heterozygous site alleles within alignments: " + str(num_switches) + "\n")
         gsfh.write("Het site switch rate per megabase within aligned sequence: " + str(rate) + " per Mb (denominator: " + str(coveredbases) + " scoreable benchmark bases covered)\n")
+        if roh is not None:
+            coveredroh = total(intersect_dict(intersect_dict(read_bed(outputfiles["mergedincludedtruthcovered"]), roh), scoreable))
+            basesroh = coveredbases - coveredroh
+            rateroh = num_switches_roh / basesroh * 1000000 if basesroh > 0 else "NA"
+            gsfh.write("Het sites in runs of homozygosity (skipped below): " + str(num_roh_sites) + "\n")
+            gsfh.write("Number of hap switches at heterozygous site alleles outside runs of homozygosity: " + str(num_switches_roh) + "\n")
+            gsfh.write("Het site switch rate per megabase outside runs of homozygosity: " + str(rateroh) + " per Mb (denominator: " + str(basesroh) + " scoreable benchmark bases covered, less " + str(coveredroh) + " in runs of homozygosity)\n")
     return 0
 
 
@@ -367,9 +393,248 @@ def write_scoped_hmm_phaseswitch_stats(outputfiles, bmstats, args, scope=None, a
         bmstats["hmmphaseswitchespermbscoreable"] = rate_scored
         lines += ["Number of within-scaffold switches in HMM-predicted haplotype outside excluded regions: " + str(num_scored) + "\n",
                   "HMM phase switch rate per megabase outside excluded regions: " + str(rate_scored) + " per Mb (denominator: " + str(bases_scored) + " phased query bases within the scoped alignment footprint, less sequence aligned to excluded benchmark regions)\n"]
+        if scope.get("roh") is not None:
+            # and without the assembly sequence in runs of homozygosity (--roh-bed): a switch in or at the
+            # edge of one is not counted, its blocks no longer abutting
+            phaseable = subtract_dict(scored, read_bed(roh_query_bed(outputfiles, args)))
+            num_ph, bases_ph = count_hmm_switches(outputfiles["phaseblockbed"], phaseable)
+            rate_ph = num_ph / bases_ph * 1000000 if bases_ph > 0 else "NA"
+            bmstats["numhmmphaseswitchesphaseable"] = num_ph
+            bmstats["hmmphaseswitchespermbphaseable"] = rate_ph
+            lines += ["Number of within-scaffold switches in HMM-predicted haplotype outside excluded regions and runs of homozygosity: " + str(num_ph) + "\n",
+                      "HMM phase switch rate per megabase outside excluded regions and runs of homozygosity: " + str(rate_ph) + " per Mb (denominator: " + str(bases_ph) + " phased query bases within the scoped alignment footprint, less sequence aligned to excluded benchmark regions or to runs of homozygosity)\n"]
     with open(outputfiles["generalstatsfile"], "a") as gsfh:
         gsfh.writelines(lines)
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Runs of homozygosity (--roh-bed)
+# ---------------------------------------------------------------------------
+#
+# In a run of homozygosity the two benchmark haplotypes carry no hapmers (gqc_eval's
+# scripts/hapmer_deserts.py finds them on the benchmark itself), so the HMM labels the assembly there from
+# noise or from the flanks: two identical copies can both be called maternal (a false duplication plus an
+# uncovered paternal locus), and a contig gets switches into and out of the run. With --roh-bed every
+# assembly is scored the same way there:
+#  - copies: the sequence aligned into a run is relabeled before the phased alignments are made, so that
+#    wherever the assembly has two or more copies of a locus, each parent gets one. Among the labelings that
+#    do this, the one that keeps each contig's label from its flanks, then the one closest to the HMM, is used.
+#    A copy keeps one label across the run (its labels inside are not evidence).
+#  - switches: a switch in a run or at its edge is not a phasing error, since no read-based method can
+#    phase across one; the switch counts are also given without them.
+
+def roh_query_bed(outputfiles, args):
+    """Assembly intervals aligned to runs of homozygosity, written by assign_roh_copies."""
+    return os.path.dirname(outputfiles["generalstatsfile"]) + "/" + args.assembly + ".roh.query.bed"
+
+
+def roh_units(rawbam, roh, args):
+    """Assembly segments aligned into each run of homozygosity: per (contig, run), the query intervals of
+    the raw whole-assembly alignments to this haplotype whose targets lie in the run (>= --dupminlength,
+    alignments >= --minalignlength), joined across query gaps up to --maxclusterdistance."""
+    units = []
+    with pysam.AlignmentFile(rawbam, "rb") as ab:
+        refs = set(ab.references)
+        for chrom in sorted(roh):
+            if chrom not in refs:
+                continue
+            for rs, re_ in roh[chrom]:
+                byquery = {}
+                for align in ab.fetch(chrom, rs, re_):
+                    if align.is_secondary or align.is_unmapped or align.reference_length < args.minalignlength:
+                        continue
+                    rec = align_record(align)
+                    lo, hi = max(rs, rec["tlo"]), min(re_, rec["thi"])
+                    if hi - lo < args.dupminlength:
+                        continue
+                    qint = target_to_query(rec, lo, hi)
+                    if qint is None or qint[1] <= qint[0]:
+                        continue
+                    byquery.setdefault(rec["query"], []).append((qint[0], qint[1], lo, hi))
+                for query in sorted(byquery):
+                    cur = None
+                    for qs, qe, ts, te in sorted(byquery[query]):
+                        if cur is not None and qs <= cur["qhi"] + args.maxclusterdistance:
+                            cur["qhi"] = max(cur["qhi"], qe)
+                            cur["tints"].append((ts, te))
+                        else:
+                            cur = {"query": query, "qlo": qs, "qhi": qe, "target": chrom, "run": (rs, re_), "tints": [(ts, te)]}
+                            units.append(cur)
+    for u in units:
+        u["tints"] = merge_list(u["tints"])
+    return units
+
+
+def _label_bases(blist, starts, s, e):
+    out = {"mat": 0, "pat": 0}
+    i = max(bisect.bisect_right(starts, s) - 1, 0)
+    while i < len(blist) and blist[i][0] < e:
+        lo, hi = max(s, blist[i][0]), min(e, blist[i][1])
+        if lo < hi and blist[i][2] in out:
+            out[blist[i][2]] += hi - lo
+        i += 1
+    return out
+
+
+def _label_at(blist, starts, pos):
+    i = bisect.bisect_right(starts, pos) - 1
+    if i >= 0 and blist[i][0] <= pos < blist[i][1]:
+        return blist[i][2]
+    return None
+
+
+def _assign_run(units, elem, cover, flanks, hmm):
+    """Labels (0 mat, 1 pat) for the units of one run: fewest benchmark bases whose two or more copies all
+    have one label, then fewest label changes against the units' flanks, then fewest bases relabeled
+    against the HMM. Exhaustive up to 14 units, else a local search from the flank-consistent labels."""
+    labs = ("mat", "pat")
+    k = len(units)
+
+    def cost(assign):
+        unbalanced = 0
+        for (a, b), cov in zip(elem, cover):
+            if len(cov) >= 2:
+                nmat = sum(1 for j in cov if assign[j] == 0)
+                if nmat == 0 or nmat == len(cov):
+                    unbalanced += b - a
+        changes = sum((fl is not None and fl != labs[assign[j]]) + (fr is not None and fr != labs[assign[j]])
+                      for j, (fl, fr) in enumerate(flanks))
+        relabeled = sum(hmm[j][labs[1 - assign[j]]] for j in range(k))
+        return (unbalanced, changes, relabeled)
+
+    if k <= 14:
+        return min(itertools.product((0, 1), repeat=k), key=cost)
+    assign = []
+    for j in range(k):
+        votes = [f for f in flanks[j] if f is not None]
+        if votes:
+            assign.append(0 if votes.count("mat") >= votes.count("pat") else 1)
+        else:
+            assign.append(0 if hmm[j]["mat"] >= hmm[j]["pat"] else 1)
+    best = cost(assign)
+    while True:
+        trials = [(cost(assign[:j] + [1 - assign[j]] + assign[j + 1:]), j) for j in range(k)]
+        c, j = min(trials)
+        if c >= best:
+            return tuple(assign)
+        assign[j] = 1 - assign[j]
+        best = c
+
+
+def assign_roh_copies(phaseblockints, matbam, patbam, scope, outputfiles, args):
+    """Relabel the assembly's sequence in runs of homozygosity (see above) and return the new phase blocks
+    (a sorted BedTool), written over outputfiles["phaseblockbed"]; the HMM's blocks are kept in
+    <phaseblockbed>.hmm.bed. Copies are counted on the maternal haplotype, which every copy aligns to
+    whatever its label, the two haplotypes being identical in a run. Also writes <assembly>.roh.query.bed
+    (the assembly sequence aligned to runs of homozygosity of either haplotype, for the switch counts) and
+    <assembly>.roh.units.tsv (one row per copy)."""
+    phap1, phap2 = scope["phap1"], scope["phap2"]
+    roh = scope["roh"]
+    outdir = os.path.dirname(outputfiles["generalstatsfile"])
+    prefix = outdir + "/" + args.assembly
+
+    blocks = {}
+    for iv in phaseblockints:
+        blocks.setdefault(iv.chrom, []).append((int(iv.start), int(iv.end), iv.name))
+    for c in blocks:
+        blocks[c].sort()
+    starts = {c: [b[0] for b in v] for c, v in blocks.items()}
+    hmmbed = outputfiles["phaseblockbed"].replace(".bed", ".hmm.bed")
+    if not os.path.exists(hmmbed):
+        with open(hmmbed, "w") as fh:
+            for c in sorted(blocks):
+                for s, e, h in blocks[c]:
+                    fh.write(c + "\t" + str(s) + "\t" + str(e) + "\t" + h + "\n")
+
+    matunits = roh_units(matbam, {c: v for c, v in roh.items() if phap1.match(c)}, args)
+    patunits = roh_units(patbam, {c: v for c, v in roh.items() if phap2.match(c)}, args)
+    qroh = {}
+    for u in matunits + patunits:
+        qroh.setdefault(u["query"], []).append((u["qlo"], u["qhi"]))
+    qroh = merge_dict(qroh)
+    write_bed(qroh, roh_query_bed(outputfiles, args), "ROH")
+
+    byrun = {}
+    for u in matunits:
+        byrun.setdefault((u["target"], u["run"]), []).append(u)
+    overrides = {}
+    rows = []
+    unbalanced_before = unbalanced_after = 0
+    relabeled = {"mat": 0, "pat": 0}
+    for (chrom, run), units in sorted(byrun.items()):
+        tints = [intersect_lists(u["tints"], scope["scoreable"].get(chrom, [])) for u in units]
+        points = sorted({p for ti in tints for s, e in ti for p in (s, e)})
+        elem, cover = [], []
+        for a, b in zip(points[:-1], points[1:]):
+            cov = [j for j, ti in enumerate(tints) if overlap_length(ti, a, b) == b - a]
+            if cov:
+                elem.append((a, b))
+                cover.append(cov)
+        flanks, hmm = [], []
+        for u in units:
+            bl, st = blocks.get(u["query"], []), starts.get(u["query"], [])
+            flanks.append((_label_at(bl, st, u["qlo"] - 1) if u["qlo"] > 0 else None, _label_at(bl, st, u["qhi"])))
+            hmm.append(_label_bases(bl, st, u["qlo"], u["qhi"]))
+        assign = _assign_run(units, elem, cover, flanks, hmm)
+        for (a, b), cov in zip(elem, cover):
+            if len(cov) >= 2:
+                before = {max(hmm[j], key=hmm[j].get) for j in cov}
+                after = {assign[j] for j in cov}
+                unbalanced_before += (b - a) if len(before) == 1 else 0
+                unbalanced_after += (b - a) if len(after) == 1 else 0
+        for j, u in enumerate(units):
+            lab = ("mat", "pat")[assign[j]]
+            changed = hmm[j]["pat" if lab == "mat" else "mat"]
+            relabeled[lab] += changed
+            overrides.setdefault(u["query"], []).append((u["qlo"], u["qhi"], lab))
+            rows.append([u["query"], str(u["qlo"]), str(u["qhi"]), chrom, str(run[0]), str(run[1]),
+                         ",".join(str(s) + "-" + str(e) for s, e in u["tints"]), str(hmm[j]["mat"]), str(hmm[j]["pat"]),
+                         flanks[j][0] or ".", flanks[j][1] or ".", lab, str(changed)])
+
+    newblocks = []
+    # a contig with no hapmers at all has no HMM block; in a run of homozygosity that is no evidence against it
+    for c in sorted(set(blocks) | set(overrides)):
+        pieces = list(blocks.get(c, []))
+        for s, e, lab in sorted(overrides.get(c, [])):
+            kept = []
+            for ps, pe, ph in pieces:
+                if pe <= s or ps >= e:
+                    kept.append((ps, pe, ph))
+                    continue
+                if ps < s:
+                    kept.append((ps, s, ph))
+                if pe > e:
+                    kept.append((e, pe, ph))
+            kept.append((s, e, lab))
+            pieces = sorted(kept)
+        merged = []
+        for s, e, h in pieces:
+            if merged and merged[-1][2] == h and merged[-1][1] == s:
+                merged[-1] = (merged[-1][0], e, h)
+            else:
+                merged.append((s, e, h))
+        newblocks += [(c, s, e, h) for s, e, h in merged]
+    colors = {"mat": "255,0,0", "pat": "0,0,255"}
+    bedstring = "".join(c + "\t" + str(s) + "\t" + str(e) + "\t" + h + "\t0\t+\t" + str(s) + "\t" + str(e) + "\t" + colors.get(h, "0,0,0") + "\n"
+                        for c, s, e, h in newblocks)
+    newints = pybedtools.BedTool(bedstring, from_string=True).sort().saveas(outputfiles["phaseblockbed"])
+
+    with open(prefix + ".roh.units.tsv", "w") as fh:
+        fh.write("\t".join(["query", "qstart", "qend", "run_chrom", "run_start", "run_end", "aligned_in_run",
+                            "hmm_mat_bp", "hmm_pat_bp", "left_flank", "right_flank", "label", "relabeled_bp"]) + "\n")
+        for r in rows:
+            fh.write("\t".join(r) + "\n")
+    rohscore = intersect_dict(roh, scope["scoreable"])
+    rmat, rpat = split_by_hap(rohscore, phap1, phap2)
+    with open(outputfiles["generalstatsfile"], "a") as gsfh:
+        gsfh.write("\nRuns of homozygosity (--roh-bed " + args.roh_bed + "):\n\n")
+        gsfh.write("Run-of-homozygosity scoreable benchmark bases: MAT " + str(rmat) + " PAT " + str(rpat) + "\n")
+        gsfh.write("Assembly segments aligned to maternal runs of homozygosity: " + str(len(matunits)) + " in " + str(len(byrun)) + " runs (" + str(total(qroh)) + " query bases aligned to runs of either haplotype)\n")
+        gsfh.write("Run-of-homozygosity query bases relabeled: to mat " + str(relabeled["mat"]) + ", to pat " + str(relabeled["pat"]) + "\n")
+        gsfh.write("Run-of-homozygosity benchmark bases with 2+ copies all of one label: HMM (majority label per segment) " + str(unbalanced_before) + ", after relabeling " + str(unbalanced_after) + "\n\n")
+    logger.info("Runs of homozygosity: " + str(len(matunits)) + " maternal-run segments; relabeled " + str(relabeled["mat"]) + " bases to mat and " + str(relabeled["pat"]) + " to pat")
+    return newints
 
 
 # ---------------------------------------------------------------------------
@@ -595,4 +860,13 @@ def write_ploidy_stats(scopedalignbam, rawbams, outputfiles, bmstats, scope, arg
         gsfh.write("Collapsed-sequence benchmark bases: " + str(collapsedbases) + "; consensus errors " + str(errcounts["collapsed"][0]) + "; phasing errors " + str(errcounts["collapsed"][1]) + "; QV " + qv(errcounts["collapsed"][0], collapsedbases) + "; QV with phasing errors " + qv(sum(errcounts["collapsed"]), collapsedbases) + "\n")
         gsfh.write("Het site switches in resolved sequence: " + str(hetsw["resolved"]) + "\n")
         gsfh.write("Het site switches in collapsed sequence: " + str(hetsw["collapsed"]) + "\n")
+        if scope.get("roh") is not None:
+            rohscore = intersect_dict(scope["roh"], scoreable)
+            rmat, rpat = split_by_hap(rohscore, phap1, phap2)
+            cmat, cpat = split_by_hap(intersect_dict(strictcovered, rohscore), phap1, phap2)
+            kmat, kpat = split_by_hap(intersect_dict(credit, rohscore), phap1, phap2)
+            dmat, dpat = split_by_hap(intersect_dict(dup, rohscore), phap1, phap2)
+            gsfh.write("Strict covered in runs of homozygosity: MAT " + str(cmat) + "/" + str(rmat) + " PAT " + str(cpat) + "/" + str(rpat) + "\n")
+            gsfh.write("Collapse-credited in runs of homozygosity: MAT " + str(kmat) + " PAT " + str(kpat) + "\n")
+            gsfh.write("False duplication in runs of homozygosity: MAT " + str(dmat) + " PAT " + str(dpat) + "\n")
     return 0

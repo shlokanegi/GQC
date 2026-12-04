@@ -101,6 +101,7 @@ def init_argparse() -> argparse.ArgumentParser:
     parser.add_argument('--dropwfmashextensions', action='store_true', required=False, help='for wfmash alignments, drop _# extensions from query names in BAM files')
     parser.add_argument('--scope-to-include', dest='scope_to_include', action='store_true', required=False, help='restrict every metric to the benchmark chromosomes in --includefile: drop alignments to other chromosomes, use included bases as the NG/NGA/NGC denominator, scope switch rates, and report ploidy-aware coverage (collapsed sequence and false duplications)')
     parser.add_argument('--dupminlength', type=int, required=False, default=1000, help='with --scope-to-include, minimum length of a benchmark region covered two or more times to be reported as a false duplication, and of a collapse-credited region')
+    parser.add_argument('--roh-bed', dest='roh_bed', type=str, required=False, default=None, help='with --scope-to-include, BED of the benchmark\'s runs of homozygosity (hapmer deserts, on both haplotypes): the assembly sequence aligned there is labeled so that each parent gets a copy wherever the assembly has two or more, and switch rates are also reported without switches in them')
     #parser.add_argument('--distancemultiplier', type=int, required=False, default=0, help='set the transition probability between two different states to the value of beta times the number of bases between the two markers divided by this value')
 
     return parser
@@ -206,6 +207,10 @@ def main() -> None:
 
     scopeinfo = None
     scopedhapbases = None
+    if args.roh_bed and not args.scope_to_include:
+        logger.critical("--roh-bed requires --scope-to-include")
+        print("--roh-bed requires --scope-to-include")
+        exit(1)
     if args.scope_to_include:
         scopeinfo = scope.setup_scope(bedregiondict, benchparams, outputfiles, args)
         scopedhapbases = (scopeinfo["hap1continuitybases"], scopeinfo["hap2continuitybases"])
@@ -259,7 +264,14 @@ def main() -> None:
     if not os.path.exists(trimmedphasedbam):
         logger.debug("Creating trimmed sorted bam " + trimmedphasedbam)
         [matbenchbamfile, patbenchbamfile] = align.align_assembly_to_benchmark_haplotypes(args.queryfasta, outputfiles, benchparams, args)
-    
+
+        # in runs of homozygosity the HMM labels are not evidence: relabel there before the phased alignments are cut
+        if scopeinfo is not None and scopeinfo.get("roh") is not None:
+            logger.info("Step 4a: Assigning the assembly's copies in runs of homozygosity to parents (--roh-bed)")
+            sortedphaseblockints = scope.assign_roh_copies(sortedphaseblockints, matbenchbamfile, patbenchbamfile, scopeinfo, outputfiles, args)
+            sortedmatphaseblockints = sortedphaseblockints.filter(lambda x: x.name=="mat")
+            sortedpatphaseblockints = sortedphaseblockints.filter(lambda x: x.name=="pat")
+
         # read in alignments from BAM format, filtering out secondaries and finding the optimal alignment on the correct haplotype for each phase block in the assembly
 
         benchdiploidheaderstring = "@HD\tVN:1.6\tSO:coordinate\n"
@@ -292,8 +304,10 @@ def main() -> None:
         del matalignedintervals, patalignedintervals
         del matblocksubaligns, patblocksubaligns
         gc.collect()
-    else: 
+    else:
         logger.info("Skipping step 4 (of 12): Trimmed phased alignments already exist in " + trimmedphasedbam)
+        if scopeinfo is not None and scopeinfo.get("roh") is not None and not os.path.exists(scope.roh_query_bed(outputfiles, args)):
+            logger.warning("--roh-bed given but the existing phased alignments were made without it; rerun in an empty directory")
 
     rawbenchbams = None
     if scopeinfo is not None:
