@@ -22,6 +22,7 @@ from GQC import stats
 from GQC import mummermethods
 from GQC import plots
 from GQC import scope
+from GQC import extendedstats
 
 # create namedtuple for bed intervals:
 varianttuple = namedtuple('varianttuple', ['chrom', 'start', 'end', 'name', 'vartype', 'excluded', 'qvscore']) 
@@ -405,6 +406,15 @@ def main() -> None:
            [mononucswithvariantsbed, mononucswithvariantsbedfile] = bedtoolslib.intersectbed(outputfiles["coveredincludedmononucsfile"], outputfiles["bencherrortypebed"], outputfiles["mononucswithvariantsfile"], outerjoin=True, writeboth=True)
            mononucstats = errors.gather_mononuc_stats(outputfiles["mononucswithvariantsfile"], outputfiles["mononucstatsfile"])
            stats.write_mononuc_stats(mononucstats, outputfiles, benchmark_stats, args)
+
+           ## the extended stats table, from the files written above:
+           logger.info("Step 11b: Writing the extended stats table")
+           try:
+               tablefile = extendedstats.write_extended_stats(outputfiles, args, benchparams)
+               logger.info("Extended stats written to " + tablefile)
+           except Exception as e:   # every other output is written: report it and finish the run
+               logger.error("Could not write the extended stats table (" + repr(e) + "); gqcstats " + outputdir + " writes it from this run's files")
+               print("Could not write the extended stats table (" + repr(e) + "); gqcstats " + outputdir + " writes it from this run's files")
     else:
         logger.info("Skipping steps 7 through 11 (of 12) since --structureonly option was used")
 
