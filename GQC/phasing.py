@@ -444,10 +444,14 @@ def find_hapmer_phase_blocks_with_hmm(bedfile:str, hmmphaseblockbedfile:str, sca
 
     scafflength = scafffastaobj.get_reference_length(scaffname)
     # Stock behaviour traces the last scaffold back from the previous scaffold's final
-    # probabilities (and crashes when there is only one scaffold with markers).
-    if fixlastscaffold and len(haplogprobs) > 0:
-        lastlogprobs = haplogprobs.pop()
-    write_scaffold_phase_blocks(scaffname, scafflength, timepoint, lastlogprobs, previousstate, intermarkercoords, mathap1color, pathap2color, shortmathap, shortpathap, mfh, pfh)
+    # probabilities (and crashes when there is only one scaffold with markers). A last scaffold
+    # whose markers all carry both haplotypes has no HMM timepoints, so it gets no phase block,
+    # as the same scaffold does between others (stock behaviour crashes on it).
+    if fixlastscaffold:
+        if len(haplogprobs) > 0:
+            write_scaffold_phase_blocks(scaffname, scafflength, timepoint, haplogprobs.pop(), previousstate, intermarkercoords, mathap1color, pathap2color, shortmathap, shortpathap, mfh, pfh)
+    else:
+        write_scaffold_phase_blocks(scaffname, scafflength, timepoint, lastlogprobs, previousstate, intermarkercoords, mathap1color, pathap2color, shortmathap, shortpathap, mfh, pfh)
 
     mfh.close()
     pfh.close()
