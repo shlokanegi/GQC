@@ -145,7 +145,7 @@ assembly_mononucacc_plot <- function(mnstatsfiles=c(), assemblylabels=c(), plott
   legend(legendxpos, legendypos, assemblylabels, bty="n", col=assemblycolors, pch=pchvalues, pt.cex=ptexp)
 }
 
-assembly_mononucqv_plot <- function(mnstatsfiles=c(), assemblylabels=c(), plottitle="", plotlines=FALSE, linetype=1, errorbars=FALSE, pointcex=1.0, overallerrorrate=NA) {
+assembly_mononucqv_plot <- function(mnstatsfiles=c(), assemblylabels=c(), plottitle="", plotlines=FALSE, linetype=1, errorbars=FALSE, pointcex=1.0, overallerrorrate=NA, lwdval=1) {
   pchvalues <- c(15, 16, 17, 18, 15, 16, 17, 18, 15, 16, 17, 18)
   multiplevector <- c(1.4, 1.4, 1.4, 1.9, 1.4, 1.4, 1.4, 1.9, 1.4, 1.4, 1.4, 1.9)
   ptexp <- pointcex*multiplevector
@@ -165,7 +165,7 @@ assembly_mononucqv_plot <- function(mnstatsfiles=c(), assemblylabels=c(), plotti
     
         qvals <- sapply(errorrates, function(x) { qv=-10.0*log10(x); return(qv) })
         if (plotlines) {
-          plot(mnlengths, qvals, xlim=c(10,40), ylim=c(0, maxqv+1), type='l', lty=linetype, pch=pchvalues[1], col=assemblycolors[1], xlab=c("Mononucleotide run length"), ylab=c("Phred QV Score"), main=c("Accuracy of mononucleotide runs"))
+          plot(mnlengths, qvals, xlim=c(10,40), ylim=c(0, maxqv+1), type='l', lty=linetype, lwd=lwdval, pch=pchvalues[1], col=assemblycolors[1], xlab=c("Mononucleotide run length"), ylab=c("Phred QV Score"), main=c("Accuracy of mononucleotide runs"))
         }
         else {
           plot(mnlengths, qvals, xlim=c(10,40), ylim=c(0, maxqv+1), pch=pchvalues[1], col=assemblycolors[1], xlab=c("Mononucleotide run length"), ylab=c("Phred QV Score"), main=c("Accuracy of mononucleotide runs"), cex=ptexp[1])
@@ -188,7 +188,7 @@ assembly_mononucqv_plot <- function(mnstatsfiles=c(), assemblylabels=c(), plotti
     
           qvals <- sapply(errorrates, function(x) { qv=-10.0*log10(x); return(qv) })
           if (plotlines) {
-            points(mnlengths, qvals, xlim=c(10,40), type='l', lty=linetype, pch=pchvalues[i], col=assemblycolors[i])
+            points(mnlengths, qvals, xlim=c(10,40), type='l', lty=linetype, lwd=lwdval, pch=pchvalues[i], col=assemblycolors[i])
           }
           else {
             points(mnlengths, qvals, xlim=c(10,40), cex=ptexp[i], pch=pchvalues[i], col=assemblycolors[i])
@@ -204,7 +204,7 @@ assembly_mononucqv_plot <- function(mnstatsfiles=c(), assemblylabels=c(), plotti
   }
 
   if (plotlines) {
-    legend("topright", assemblylabels, bty="n", col=assemblycolors, lty=linetype)
+    legend("topright", assemblylabels, bty="n", col=assemblycolors, lty=linetype, lwd=lwdval)
   }
   else {
     legend("topright", assemblylabels, bty="n", col=assemblycolors, pch=pchvalues, pt.cex=pointcex*multiplevector)
@@ -267,7 +267,16 @@ plotpartialbarplot <- function(fn, x, y=NULL, barpositions=c(), barlabels=c()){
   return(invisible(tmp.par))
 }
 
-assembly_substitutions_plot <- function(assemblysubsfiles, assemblylabels, xlabval="Assembly", ylabval="Substitutions per mb", ybreak=c(0,0), titleval="", ymax=NA, legendypos=160.0, legend=TRUE, spanmax=21, spanbreak=c(10, 13)) {
+add_right_legend <- function(labels, colors, pch=15, cex=0.75) {
+  # Place the legend just outside the right edge so it cannot cover bars or
+  # x-axis names. Caller must leave a wide right margin (see par(mar)).
+  usr <- par("usr")
+  x <- usr[2] + 0.05 * (usr[2] - usr[1])
+  legend(x, usr[4], labels, col=colors[seq_along(labels)], pch=pch,
+         bty="n", xpd=NA, cex=cex, xjust=0, yjust=1)
+}
+
+assembly_substitutions_plot <- function(assemblysubsfiles, assemblylabels, xlabval="Assembly", ylabval="Substitutions per mb", ybreak=c(0,0), titleval="", ymax=NA, legendypos=160.0, legend=TRUE, spanmax=21, spanbreak=c(10, 13), legendlabels=NULL) {
   
   # note that the GQC "singlenucerrorstats.txt" output file does *not* include phasing errors (errors that match the opposite haplotype allele), only consensus
   firsthist <- read.table(assemblysubsfiles[1], sep="\t", col.names=c("errortype", "errorcount", "errorspermbaligned"))
@@ -282,7 +291,10 @@ assembly_substitutions_plot <- function(assemblysubsfiles, assemblylabels, xlabv
       tivals <- c(0)
       tvvals <- c(0)
   }
-  assemblylabelswithtitv <- sapply(assemblylabels, function(x) {label = paste(c("Ti     Tv\n", x), sep="", collapse=""); return(label)})
+  if (is.null(legendlabels)) {
+    legendlabels <- assemblylabels
+  }
+  assemblylabelswithtitv <- sapply(assemblylabels, function(x) {label = paste(c("Ti / Tv\n", x), sep="", collapse=""); return(label)})
  
   if (length(assemblysubsfiles) > 1) {
     for (i in seq(2, length(assemblysubsfiles))) {
@@ -326,19 +338,21 @@ assembly_substitutions_plot <- function(assemblysubsfiles, assemblylabels, xlabv
     lines(c(0, 0),c(upperbottom, 14))
     lines(c(markerwidth/-2, markerwidth/2), c(upperbottom-markerheight/2, upperbottom+markerheight/2))
     if (legend) {
-      legend("topright", assemblylabels, col=assemblycolors, pch=15)
+      add_right_legend(legendlabels, assemblycolors)
     }
     return(formattedrates)
   }
-  else if (is.na(ymax)) {
-    out <- barplot(rbind(tivals, tvvals), names.arg=assemblylabelswithtitv, beside=TRUE, col=barcolors, main=titleval, xlab=xlabval, ylab=ylabval)
+  op <- par(mar=c(5.8, 4.5, 3.5, 16), xpd=NA)
+  on.exit(par(op), add=TRUE)
+  if (is.na(ymax)) {
+    ymax <- max(c(tivals, tvvals), na.rm=TRUE) * 1.18
+    if (!is.finite(ymax) || ymax <= 0) {
+      ymax <- 1
+    }
   }
-  else {
-    out <- barplot(rbind(tivals, tvvals), names.arg=assemblylabelswithtitv, beside=TRUE, col=typecolors, main=titleval, xlab=xlabval, ylab=ylabval, ylim=c(0,ymax))
-  }
-  
+  out <- barplot(rbind(tivals, tvvals), names.arg=assemblylabelswithtitv, beside=TRUE, col=barcolors, main=titleval, xlab=xlabval, ylab=ylabval, ylim=c(0, ymax), cex.names=0.9)
   if (legend) {
-    legend(out[5], legendypos, assemblylabels, col=assemblycolors, pch=15)
+    add_right_legend(legendlabels, assemblycolors)
   }
   formattedrates <- as.integer(rbind(tivals, tvvals)*10+0.5)/10
   text(out, rbind(tivals, tvvals), formattedrates, pos=3, xpd=NA)
@@ -363,18 +377,29 @@ totaldeletionrate <- function(indellengthfile) {
   return(sum(indellengthhist[indellengthhist$indellength<0, "indelspermbaligned"], na.rm=TRUE))  
 }
 
-assembly_indels_plot <- function(indellengthfiles, assemblylabels, xlabval="Assembly", ylabval="Indel Errors per mb", legendypos=25.0, titleval="", ymax=NA) {
+assembly_indels_plot <- function(indellengthfiles, assemblylabels, xlabval="Assembly", ylabval="Indel Errors per mb", legendypos=25.0, titleval="", ymax=NA, legendlabels=NULL, legend=TRUE) {
   totalinsertionrates <- sapply(indellengthfiles, totalinsertionrate)
   totaldeletionrates <- sapply(indellengthfiles, totaldeletionrate)
-  
-  assemblylabelswithinsdel <- sapply(assemblylabels, function(x) {label = paste(c("Del     Ins\n", x), sep="", collapse=""); return(label)})
+  if (is.null(legendlabels)) {
+    legendlabels <- assemblylabels
+  }
+  assemblylabelswithinsdel <- sapply(assemblylabels, function(x) {label = paste(c("Del / Ins\n", x), sep="", collapse=""); return(label)})
   
   barcolors <- sapply(assemblycolors, function(x) {c(darken(x), lighten(x, 0.3))})
-  out <- barplot(rbind(totaldeletionrates, totalinsertionrates), beside=TRUE, names.arg=assemblylabelswithinsdel, col=barcolors, main=titleval, xlab=xlabval, ylab=ylabval)
-  legend(out[5], legendypos, assemblylabels, col=assemblycolors, pch=15)
+  op <- par(mar=c(5.8, 4.5, 3.5, 16), xpd=NA)
+  on.exit(par(op), add=TRUE)
+  if (is.na(ymax)) {
+    ymax <- max(c(totalinsertionrates, totaldeletionrates), na.rm=TRUE) * 1.18
+    if (!is.finite(ymax) || ymax <= 0) {
+      ymax <- 1
+    }
+  }
+  out <- barplot(rbind(totaldeletionrates, totalinsertionrates), beside=TRUE, names.arg=assemblylabelswithinsdel, col=barcolors, main=titleval, xlab=xlabval, ylab=ylabval, ylim=c(0, ymax), cex.names=0.9)
+  if (legend) {
+    add_right_legend(legendlabels, assemblycolors)
+  }
   formattedrates <- as.integer(rbind(totaldeletionrates, totalinsertionrates)*10+0.5)/10
   text(out, rbind(totaldeletionrates, totalinsertionrates), formattedrates, pos=3, xpd=NA)
-  
 }
 
 assembly_compound_plot <- function(assemblysubsfile, indellengthfile, assemblyname, ylabval="Indels or Substitutions per mb", titleval="", ymax=NA, assemblyqv=NA) {
