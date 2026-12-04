@@ -103,7 +103,8 @@ def init_argparse() -> argparse.ArgumentParser:
     parser.add_argument('--scope-to-include', dest='scope_to_include', action='store_true', required=False, help='restrict every metric to the benchmark chromosomes in --includefile: drop alignments to other chromosomes, use included bases as the NG/NGA/NGC denominator, scope switch rates, and report ploidy-aware coverage (collapsed sequence and false duplications)')
     parser.add_argument('--dupminlength', type=int, required=False, default=1000, help='with --scope-to-include, minimum length of a benchmark region covered two or more times to be reported as a false duplication, and of a collapse-credited region')
     parser.add_argument('--roh-bed', dest='roh_bed', type=str, required=False, default=None, help='with --scope-to-include, BED of the benchmark\'s runs of homozygosity (hapmer deserts, on both haplotypes): the assembly sequence aligned there is labeled so that each parent gets a copy wherever the assembly has two or more, and switch rates are also reported without switches in them')
-    parser.add_argument('--no-plots', dest='no_plots', action='store_true', required=False, default=False, help='skip step 12 (the R plots); every table and BED is written as usual')
+    parser.add_argument('--plots', dest='plots', action='store_true', required=False, default=False, help='also draw the R plots (step 12). By default a run writes its tables, BED files and the extended stats table (<assembly>.extendedstats.tsv), and no plots')
+    parser.add_argument('--no-plots', dest='no_plots', action='store_true', required=False, default=False, help='accepted for older scripts; plots are off unless --plots is given')
     parser.add_argument('--roh-keep-agreeing-flanks', dest='roh_keep_agreeing_flanks', action='store_true', required=False, default=False, help='with --roh-bed: a copy whose phase blocks on both sides of the run have the same parent keeps that parent, even where the run is then left with all its copies of one parent (by default one copy is relabeled so that each parent gets one, which puts a two-switch island inside a stretch the hapmers show to be a false duplication)')
     #parser.add_argument('--distancemultiplier', type=int, required=False, default=0, help='set the transition probability between two different states to the value of beta times the number of bases between the two markers divided by this value')
 
@@ -175,9 +176,10 @@ def main() -> None:
     # check for necessary installed programs and write an output directory:
     check_for_bedtools()
     check_for_aligner(args.aligner)
-    no_rscript = check_for_R()
-    if args.no_plots:
-        logger.info("--no-plots: step 12 (plots) will be skipped")
+    if args.plots:
+        no_rscript = check_for_R()
+    else:
+        logger.info("Step 12 (plots) will be skipped: give --plots to draw them")
         no_rscript = 1
 
     # dictionary of parameters from the benchmark configuration file:
