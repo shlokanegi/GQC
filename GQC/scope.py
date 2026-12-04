@@ -421,6 +421,9 @@ def write_scoped_hmm_phaseswitch_stats(outputfiles, bmstats, args, scope=None, a
 #    wherever the assembly has two or more copies of a locus, each parent gets one. Among the labelings that
 #    do this, the one that keeps each contig's label from its flanks, then the one closest to the HMM, is used.
 #    A copy keeps one label across the run (its labels inside are not evidence).
+#    With --roh-keep-agreeing-flanks a copy whose flanks on both sides have the same parent always keeps it:
+#    when every copy of a run is such a copy and of one parent, the run sits inside a stretch the hapmers
+#    show to be a false duplication, and relabeling one copy would only put a two-switch island there.
 #  - switches: a switch in a run or at its edge is not a phasing error, since no read-based method can
 #    phase across one; the switch counts are also given without them.
 
@@ -484,14 +487,19 @@ def _label_at(blist, starts, pos):
     return None
 
 
-def _assign_run(units, elem, cover, flanks, hmm):
+def _assign_run(units, elem, cover, flanks, hmm, keep_agreeing=False):
     """Labels (0 mat, 1 pat) for the units of one run: fewest benchmark bases whose two or more copies all
     have one label, then fewest label changes against the units' flanks, then fewest bases relabeled
-    against the HMM. Exhaustive up to 14 units, else a local search from the flank-consistent labels."""
+    against the HMM. Exhaustive up to 14 units, else a local search from the flank-consistent labels.
+    keep_agreeing (--roh-keep-agreeing-flanks): before all that, no unit whose two flanks have the same
+    parent gets the other one (such a unit's flank-consistent label always exists, so it costs nothing
+    elsewhere: only runs whose copies all have agreeing flanks of one parent are left unbalanced)."""
     labs = ("mat", "pat")
     k = len(units)
+    agreeing = [fl if (fl is not None and fl == fr) else None for fl, fr in flanks]
 
     def cost(assign):
+        islands = sum(1 for j in range(k) if agreeing[j] is not None and agreeing[j] != labs[assign[j]]) if keep_agreeing else 0
         unbalanced = 0
         for (a, b), cov in zip(elem, cover):
             if len(cov) >= 2:
@@ -501,7 +509,7 @@ def _assign_run(units, elem, cover, flanks, hmm):
         changes = sum((fl is not None and fl != labs[assign[j]]) + (fr is not None and fr != labs[assign[j]])
                       for j, (fl, fr) in enumerate(flanks))
         relabeled = sum(hmm[j][labs[1 - assign[j]]] for j in range(k))
-        return (unbalanced, changes, relabeled)
+        return (islands, unbalanced, changes, relabeled)
 
     if k <= 14:
         return min(itertools.product((0, 1), repeat=k), key=cost)
@@ -562,6 +570,8 @@ def assign_roh_copies(phaseblockints, matbam, patbam, scope, outputfiles, args):
     rows = []
     unbalanced_before = unbalanced_after = 0
     relabeled = {"mat": 0, "pat": 0}
+    keep = bool(getattr(args, "roh_keep_agreeing_flanks", False))
+    kept_copies = kept_bp = 0
     for (chrom, run), units in sorted(byrun.items()):
         tints = [intersect_lists(u["tints"], scope["scoreable"].get(chrom, [])) for u in units]
         points = sorted({p for ti in tints for s, e in ti for p in (s, e)})
@@ -576,7 +586,14 @@ def assign_roh_copies(phaseblockints, matbam, patbam, scope, outputfiles, args):
             bl, st = blocks.get(u["query"], []), starts.get(u["query"], [])
             flanks.append((_label_at(bl, st, u["qlo"] - 1) if u["qlo"] > 0 else None, _label_at(bl, st, u["qhi"])))
             hmm.append(_label_bases(bl, st, u["qlo"], u["qhi"]))
-        assign = _assign_run(units, elem, cover, flanks, hmm)
+        assign = _assign_run(units, elem, cover, flanks, hmm, keep_agreeing=keep)
+        if keep:
+            # the copies that keep their flanks' parent where one-copy-per-parent would have relabeled them
+            default = _assign_run(units, elem, cover, flanks, hmm)
+            for j, u in enumerate(units):
+                if assign[j] != default[j]:
+                    kept_copies += 1
+                    kept_bp += u["qhi"] - u["qlo"]
         for (a, b), cov in zip(elem, cover):
             if len(cov) >= 2:
                 before = {max(hmm[j], key=hmm[j].get) for j in cov}
@@ -632,8 +649,12 @@ def assign_roh_copies(phaseblockints, matbam, patbam, scope, outputfiles, args):
         gsfh.write("Run-of-homozygosity scoreable benchmark bases: MAT " + str(rmat) + " PAT " + str(rpat) + "\n")
         gsfh.write("Assembly segments aligned to maternal runs of homozygosity: " + str(len(matunits)) + " in " + str(len(byrun)) + " runs (" + str(total(qroh)) + " query bases aligned to runs of either haplotype)\n")
         gsfh.write("Run-of-homozygosity query bases relabeled: to mat " + str(relabeled["mat"]) + ", to pat " + str(relabeled["pat"]) + "\n")
-        gsfh.write("Run-of-homozygosity benchmark bases with 2+ copies all of one label: HMM (majority label per segment) " + str(unbalanced_before) + ", after relabeling " + str(unbalanced_after) + "\n\n")
-    logger.info("Runs of homozygosity: " + str(len(matunits)) + " maternal-run segments; relabeled " + str(relabeled["mat"]) + " bases to mat and " + str(relabeled["pat"]) + " to pat")
+        gsfh.write("Run-of-homozygosity benchmark bases with 2+ copies all of one label: HMM (majority label per segment) " + str(unbalanced_before) + ", after relabeling " + str(unbalanced_after) + "\n")
+        if keep:
+            gsfh.write("Run-of-homozygosity copies kept with the parent of both their flanks (--roh-keep-agreeing-flanks): " + str(kept_copies) + " (" + str(kept_bp) + " query bases)\n")
+        gsfh.write("\n")
+    logger.info("Runs of homozygosity: " + str(len(matunits)) + " maternal-run segments; relabeled " + str(relabeled["mat"]) + " bases to mat and " + str(relabeled["pat"]) + " to pat"
+                + ("; " + str(kept_copies) + " copies kept with the parent of both their flanks" if keep else ""))
     return newints
 
 
