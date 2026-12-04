@@ -96,6 +96,31 @@ All GQC programs create an output directory named with the prefix passed to the 
 
 ## GQC assembly evaluation outputs
 
+### Extended stats table
+
+Every run ends by writing "<assembly_name>.extendedstats.tsv": a header line and one row with the numbers assemblies
+are compared by.
+
+| Column | Meaning |
+|---|---|
+| uncovered_mat_bp, uncovered_pat_bp | scoreable benchmark bases that no phased alignment spans, per parent, with the alignments not cut at long indels (a base skipped by a deletion of at least --splitdistance is a long-deletion base instead) |
+| mismatches, short_indels | consensus errors: the assembly's base or indel matches neither parent |
+| snv_phasing, indel_phasing | phasing errors: the other parent's allele inside a phase block of one parent |
+| long_indels, long_del_bp, long_ins_bp | deletions and insertions of at least --splitdistance inside phased alignments, outside excluded regions, and their bases |
+| long_switches_outside_roh | switches between parents outside excluded regions and runs of homozygosity, with at least 100 kb of each parent on both sides, each clearly assigned by its parent-specific k-mers |
+| phase_block_ng50_mb | NGC50 |
+| uncovered_split_mat_bp, uncovered_split_pat_bp | uncovered bases as the general statistics file counts them (alignments cut at --splitdistance) |
+| false_dup_mat_bp, false_dup_pat_bp | false duplications (--scope-to-include) |
+| hmm_switches, hmm_switches_outside_excluded, hmm_switches_outside_excluded_roh | HMM phase switches: all, outside excluded regions, and outside excluded regions and runs of homozygosity (--roh-bed) |
+| contigs, assembled_bp, contig_ng50_mb | the assembly as given to GQC |
+| covered_bp, scoreable_bp | scoreable benchmark bases of both parents, and those covered |
+
+A value the run does not report (false duplications without --scope-to-include, for example) is NA.
+"<assembly_name>.longindels.tsv" and "<assembly_name>.largeswitches.tsv" list the events behind two of the columns.
+The "gqcstats" command writes the same table for runs made before, from their output directories:
+
+	gqcstats <GQC output directory> [<GQC output directory> ...]
+
 ### General statistics file
 
 A file called "<assembly_name>.generalstats.txt" will contain general statistics about the assembly. The fasta file is first split into contigs anywhere the sequence contains at least 10 consecutive Ns (this value can be modified with the option --minns), and the number of scaffolds and contigs, the total bases within them, and statistics like N50/L50, NG50/LG50, and auNG are reported.
@@ -121,7 +146,7 @@ The BED-formatted files produced by GQC include the following:
 
 ### Plots
 
-Plot title names for the test assembly haplotype and the benchmark assembly are the names passed with the -A and -B options, respectively. The PDF-formatted plots currently produced by GQC are the following:
+Plots are drawn only when the --plots option is given. Plot title names for the test assembly haplotype and the benchmark assembly are the names passed with the -A and -B options, respectively. The PDF-formatted plots currently produced by GQC are the following:
 
 * <assemblyhaplotype_name>.benchcovered.<benchmark_name>.pdf - a karyotype plot of the benchmark diploid genome with maternal chromosomes on top and paternal chromosomes on bottom. Chromosomes are colored in wherever they are covered by an alignment of the tested assembly haplotype
 * <assemblyhaplotype_name>.benchcoveredwitherrors.<benchmark_name>.pdf - same as the "benchcovered" plot, but with a wiggle plot of locations of discrepancies within alignments
