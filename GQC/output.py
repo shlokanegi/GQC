@@ -51,6 +51,7 @@ def name_output_files(args, outputdir:str)->dict:
     files["structvariantbed"] = outputdir + "/" + args.assembly + ".svs.bed"
     files["structvariantsvcf"] = outputdir + "/" + args.assembly + ".svs.vcf"
     files["clusterlengths"] = outputdir + "/" + args.assembly + ".alignclusterlengths.txt"
+    files["clustertable"] = outputdir + "/" + args.assembly + ".alignclusters.tsv"
     files["coveredmononucsfile"] = outputdir + "/" + args.assembly + ".coveredmononucs." + args.benchmark + ".bed"
     files["coveredincludedmononucsfile"] = outputdir + "/" + args.assembly + ".coveredincludedmononucs." + args.benchmark + ".bed"
     files["mononucswithvariantsfile"] = outputdir + "/" + args.assembly + ".mononucswithvariants." + args.benchmark + ".bed"

@@ -314,6 +314,8 @@ def write_aligned_cluster_stats(outputfiles:dict, bmstats:dict, args)->int:
             logger.debug(refentry + " cluster " + str(clusterlow) + "-" + str(clusterhigh))
             cluster["spanlength"] = clusterhigh - clusterlow + 1
             cluster["refentry"] = refentry
+            cluster["refstart"] = clusterlow
+            cluster["refend"] = clusterhigh
             allclusters.append(cluster)
 
     allclusters.sort(key=lambda x:x["spanlength"], reverse=True)
@@ -333,13 +335,13 @@ def write_aligned_cluster_stats(outputfiles:dict, bmstats:dict, args)->int:
     scoped = getattr(args, "scope_to_include", False)
     ngdenominator = diploidtotalbases if scoped else totallength
 
+    ngc50 = 0
+    lgc50 = 0
+    ngc90 = 0
+    lgc90 = 0
+    aungc = 0
+    nc50 = 0
     if totallength > 0:
-        ngc50 = 0
-        lgc50 = 0
-        ngc90 = 0
-        lgc90 = 0
-        aungc = 0
-        nc50 = 0
         numberclusters = 0
         totalclusterbases = 0
 
@@ -365,6 +367,27 @@ def write_aligned_cluster_stats(outputfiles:dict, bmstats:dict, args)->int:
         bmstats['ngc90'] = ngc90
         bmstats['lgc90'] = lgc90
         bmstats['aungc'] = aungc
+
+    tablefile = outputfiles.get("clustertable")
+    if tablefile:
+        matpattern = "MAT"
+        patpattern = "PAT"
+        cumul = 0
+        with open(tablefile, "w") as tfh:
+            tfh.write("rank\tlength_bp\tlength_mb\thaplotype\tchrom\tref_start\tref_end\tquery\tn_aligns\tcumulative_bp\tcumulative_pct\tngc50\n")
+            for i, cluster in enumerate(allclusters, start=1):
+                spanlength = cluster["spanlength"]
+                cumul += spanlength
+                perc = int(1000.0 * cumul / diploidtotalbases + 0.5) / 10.0 if diploidtotalbases else 0
+                chrom = cluster["refentry"]
+                hap = "MAT" if re.search(re.escape(matpattern), chrom, re.I) else ("PAT" if re.search(re.escape(patpattern), chrom, re.I) else ".")
+                mark = "NGC50" if i == lgc50 else ("NGC90" if i == lgc90 else "")
+                tfh.write("\t".join([
+                    str(i), str(spanlength), str(round(spanlength / 1e6, 3)), hap, chrom,
+                    str(cluster.get("refstart", ".")), str(cluster.get("refend", ".")),
+                    str(cluster.get("query", ".")), str(len(cluster.get("aligns", []))),
+                    str(cumul), str(perc), mark,
+                ]) + "\n")
 
     return 0
 
