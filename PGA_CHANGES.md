@@ -17,20 +17,20 @@ against HG002 Q100 v1.1, with `--scope-to-include` and `--roh-bed`.
 | `45208fd` | Plot legends beside the bars, wider pages, clearer labels | Legends covered bars and names |
 | `7c7dfd5` | `<assembly>.extendedstats.tsv` at the end of every run, and `gqcstats` for runs made before | The numbers we compare assemblies by, written by GQC itself instead of separate scripts afterwards |
 | `fe2dfe6` | Plots only with `--plots` (`--no-plots` still accepted) | Tables first; plots when asked for |
+| `36d62a0` | `assemblybench --version` reports `1.1.2+pga` | To tell this version from upstream GQC and from earlier copies |
+| `227a12d` | `resources/HG002v1.1/`: per autosome the include, runs-of-homozygosity and centromere BEDs, the excluded-regions file our evaluations use, and a config for the public resource bundle | With these and the two public downloads a run can be set up exactly as ours are |
 
-The commit messages give the details; the README's "Extended stats table" section defines its columns. Tested: the
+The commit messages give the details; the README's "Output" section defines the table's columns. Tested: the
 branch's code before `7c7dfd5` is file for file the GQC our evaluations ran, and the extended stats table equals the
 table our evaluation scripts made, on all 23 runs compared.
 
 Upstream has since fixed the last-scaffold crash its own way (`3ff7d78`) and added more commits; this branch does not
 include them yet.
 
-## Install
+## Install and run
 
-```bash
-git clone https://github.com/shlokanegi/GQC.git && cd GQC && git checkout pga-v1.1.2
-pip install -e .        # GQC, multiplot, gqcstats, ...
-```
+The [README](README.md) has the steps: the programs GQC calls, installing this branch, the inputs, the command we
+run and every option.
 
 ## Rules for this branch
 

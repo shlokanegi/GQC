@@ -12,4 +12,13 @@ is one file per autosome, chr1 to chr22.
 | `v1.1.excluded_regions.bed` | `excluderegions:` in the config | GQC's excluded regions as our evaluations use them: 3,039 intervals, 34.2 Mb | From GQC's resource bundle as of March 2025. The bundle now ships `v1.1.excluded_regions.v4.bed` (3,172 intervals, 38.8 Mb), which gives different scoreable bases |
 | `benchconfig.txt` | `-c` | A config for the resource bundle with our excluded regions | Set its two paths: `resourcedir` and `excluderegions` |
 
-Every other file of the public resource bundle is byte for byte the one our evaluations use (checked December 2026).
+An include file is the chromosome's two haplotypes at full length, so one command makes it from the benchmark's
+index:
+
+```bash
+awk -v c=chr20 'BEGIN{OFS="\t"} $1==c"_MATERNAL" || $1==c"_PATERNAL" {print $1, 0, $2}' \
+    hg002v1.1.fasta.fai > chr20.include.bed
+```
+
+Every other file the config names is byte for byte the one our evaluations use (checked December 2026); we keep the
+two parental FASTAs uncompressed.
